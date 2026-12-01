@@ -20,6 +20,80 @@ static inline float os_timer_elapsed_ms(uint64_t time)
     return ((float) (read_os_timer() - time)) * (1000.0f / (float) read_os_freq());
 }
 
+//
+// NOTE: Focus follows mouse is turned off while any application reports an open menu. Menus are
+// reported opening and closing separately, so this is a count. The application and time of the
+// last menu that opened are kept for the debug log.
+//
+
+static enum ffm_mode ffm_value;
+static int is_menu_open = 0;
+static pid_t __last_menu_pid;
+static uint64_t __last_menu_time;
+
+static const char *application_name_for_pid(pid_t pid)
+{
+    struct application *application = window_manager_find_application(&g_window_manager, pid);
+    return application && application->name ? application->name : "?";
+}
+
+//
+// NOTE: Focus follows mouse can be paused for several reasons, most of which normally last well
+// under a second. Log when one has lasted two seconds, with what kept it paused, and when it
+// resumes, so a focus follows mouse that "just stopped" can be traced with debug_output on.
+//
+
+enum ffm_pause
+{
+    FFM_PAUSE_NONE,
+    FFM_PAUSE_OFF,
+    FFM_PAUSE_MENU,
+    FFM_PAUSE_MISSION_CONTROL,
+    FFM_PAUSE_FOCUS_REQUEST,
+    FFM_PAUSE_SWIPE,
+    FFM_PAUSE_RECENT_SWIPE
+};
+
+static const char *ffm_pause_str[] =
+{
+    [FFM_PAUSE_NONE]            = "nothing",
+    [FFM_PAUSE_OFF]             = "focus_follows_mouse is off",
+    [FFM_PAUSE_MENU]            = "a menu is counted open",
+    [FFM_PAUSE_MISSION_CONTROL] = "mission control is active",
+    [FFM_PAUSE_FOCUS_REQUEST]   = "waiting for a focus request to complete",
+    [FFM_PAUSE_SWIPE]           = "a trackpad swipe is in progress",
+    [FFM_PAUSE_RECENT_SWIPE]    = "a trackpad swipe just ended"
+};
+
+static void ffm_note_pause(enum ffm_pause pause)
+{
+    static enum ffm_pause current;
+    static uint64_t since;
+    static bool reported;
+
+    if (pause != current) {
+        if (reported) {
+            debug("focus_follows_mouse: resumed after %.1fs (paused: %s)\n", os_timer_elapsed_ms(since) / 1000.0f, ffm_pause_str[current]);
+        }
+
+        current = pause;
+        since = read_os_timer();
+        reported = false;
+    } else if (pause != FFM_PAUSE_NONE && !reported && os_timer_elapsed_ms(since) >= 2000.0f) {
+        reported = true;
+
+        if (pause == FFM_PAUSE_MENU) {
+            debug("focus_follows_mouse: paused for %.1fs: %d menu(s) counted open, last opened by %s (%d) %.1fs ago\n",
+                  os_timer_elapsed_ms(since) / 1000.0f, is_menu_open, application_name_for_pid(__last_menu_pid), __last_menu_pid, os_timer_elapsed_ms(__last_menu_time) / 1000.0f);
+        } else if (pause == FFM_PAUSE_MISSION_CONTROL) {
+            debug("focus_follows_mouse: paused for %.1fs: mission control is active (%s)\n",
+                  os_timer_elapsed_ms(since) / 1000.0f, mission_control_mode_str[g_mission_control_mode]);
+        } else {
+            debug("focus_follows_mouse: paused for %.1fs: %s\n", os_timer_elapsed_ms(since) / 1000.0f, ffm_pause_str[pause]);
+        }
+    }
+}
+
 static void update_window_notifications(void)
 {
     int window_count = 0;
@@ -258,6 +332,10 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
+
+    if (is_menu_open > 0) {
+        debug("%s: %s (%d) quit while %d menu(s) counted open\n", __FUNCTION__, process->name, process->pid, is_menu_open);
+    }
 
     if (!application) {
         debug("%s: %s (%d) (not observed)\n", __FUNCTION__, process->name, process->pid);
@@ -1367,8 +1445,17 @@ out:
 
 static EVENT_HANDLER(MOUSE_MOVED)
 {
-    if (g_window_manager.ffm_mode == FFM_DISABLED) goto out;
-    if (mission_control_is_active())               goto out;
+    enum ffm_pause pause = FFM_PAUSE_NONE;
+
+    if (g_window_manager.ffm_mode == FFM_DISABLED) {
+        pause = is_menu_open > 0 ? FFM_PAUSE_MENU : FFM_PAUSE_OFF;
+        goto out;
+    }
+
+    if (mission_control_is_active()) {
+        pause = FFM_PAUSE_MISSION_CONTROL;
+        goto out;
+    }
 
     //
     // NOTE: Both of these pause focus follows mouse until something else clears them: a focus
@@ -1378,18 +1465,27 @@ static EVENT_HANDLER(MOUSE_MOVED)
     //
 
     if (g_mouse_state.ffm_window_id) {
-        if (os_timer_elapsed_ms(g_mouse_state.ffm_time) < 1000.0f) goto out;
+        if (os_timer_elapsed_ms(g_mouse_state.ffm_time) < 1000.0f) {
+            pause = FFM_PAUSE_FOCUS_REQUEST;
+            goto out;
+        }
         debug("%s: focus request for %d never completed; dropping it\n", __FUNCTION__, g_mouse_state.ffm_window_id);
         g_mouse_state.ffm_window_id = 0;
     }
 
     if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) {
-        if (os_timer_elapsed_ms(__atomic_load_n(&__pending_gesture_time, __ATOMIC_RELAXED)) < 3000.0f) goto out;
+        if (os_timer_elapsed_ms(__atomic_load_n(&__pending_gesture_time, __ATOMIC_RELAXED)) < 3000.0f) {
+            pause = FFM_PAUSE_SWIPE;
+            goto out;
+        }
         debug("%s: trackpad swipe never reported its end; dropping it\n", __FUNCTION__);
         __atomic_store_n(&__pending_gesture, false, __ATOMIC_RELEASE);
     }
 
-    if (os_timer_elapsed_ms(__atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED)) < 1250.0f) goto out;
+    if (os_timer_elapsed_ms(__atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED)) < 1250.0f) {
+        pause = FFM_PAUSE_RECENT_SWIPE;
+        goto out;
+    }
 
     CGPoint point = CGEventGetLocation(context);
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
@@ -1487,6 +1583,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
     }
 
 out:
+    ffm_note_pause(pause);
     CFRelease(context);
 }
 
@@ -1626,13 +1723,14 @@ static EVENT_HANDLER(DOCK_DID_RESTART)
     event_signal_push(SIGNAL_DOCK_DID_RESTART, NULL);
 }
 
-static enum ffm_mode ffm_value;
-static int is_menu_open = 0;
-
 static EVENT_HANDLER(MENU_OPENED)
 {
-    debug("%s\n", __FUNCTION__);
+    pid_t pid = param1;
     ++is_menu_open;
+    __last_menu_pid = pid;
+    __last_menu_time = read_os_timer();
+
+    debug("%s: %s (%d), menus counted open: %d\n", __FUNCTION__, application_name_for_pid(pid), pid, is_menu_open);
 
     if (is_menu_open == 1) {
         ffm_value = g_window_manager.ffm_mode;
@@ -1642,12 +1740,15 @@ static EVENT_HANDLER(MENU_OPENED)
 
 static EVENT_HANDLER(MENU_CLOSED)
 {
-    debug("%s\n", __FUNCTION__);
+    pid_t pid = param1;
     --is_menu_open;
+
+    debug("%s: %s (%d), menus counted open: %d\n", __FUNCTION__, application_name_for_pid(pid), pid, is_menu_open < 0 ? 0 : is_menu_open);
 
     if (is_menu_open == 0) {
         g_window_manager.ffm_mode = ffm_value;
     } else if (is_menu_open < 0) {
+        debug("%s: no menu was counted open\n", __FUNCTION__);
         is_menu_open = 0;
     }
 }

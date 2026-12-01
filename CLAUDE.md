@@ -27,8 +27,9 @@ Apple Silicon, SIP disabled), plus small features.
   - the Dock payload: `/usr/bin/log show --last 5m --style compact --predicate 'process == "Dock" AND eventMessage CONTAINS "[yabai-sa]"'`
     (use `/usr/bin/log`: in zsh, `log` is a builtin)
   - space switching: `yabai -m space --focus next`
-  - event tracing: `yabai -m config debug_output on` logs events to `/tmp/yabai_$USER.out.log`
-    (until the next restart)
+  - event tracing: `debug_output` logs timestamped events to `/tmp/yabai_$USER.out.log`; Philippe's
+    yabairc keeps it on. `grep focus_follows_mouse` shows when and why focus follows mouse was
+    paused for 2s or more; menu open/close lines name the app and the open-menu count.
 
 ## Code map
 
@@ -66,6 +67,9 @@ Things that have bitten before:
 - "cannot focus space because mission-control is active" with Mission Control closed means yabai's
   Mission Control state is stuck; it also pauses focus follows mouse. `SLSSpaceGetType` returns 3
   for any space id that does not exist, so a type 3 space proves nothing.
+- `yabai -m config focus_follows_mouse` printing `disabled` when yabairc sets it means the menu
+  count is stuck: an app reported a menu opening (MENU_OPENED turns focus follows mouse off) and
+  never its close. Seen on 2026-12-01, cause not yet confirmed.
 - On 27.2 nothing announces Mission Control: no AX Exposé notifications (Dock or WindowManager.app)
   and no space events. yabai treats space and swipe events as hints and polls for WindowManager's
   `ExposeShieldWindow` (owner WindowManager, layer 19). `open -a "Mission Control"` toggles it for
