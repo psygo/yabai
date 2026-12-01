@@ -12,8 +12,14 @@ extern int g_layer_below_window_level;
 volatile bool __pending_window_focus;
 volatile bool __pending_gesture;
 volatile bool __pending_synthesized_gesture;
+volatile uint64_t __pending_gesture_time;
 volatile uint64_t __last_gesture_time;
 volatile uint64_t __last_cmd_tab_time;
+
+static inline float os_timer_elapsed_ms(uint64_t time)
+{
+    return ((float) (read_os_timer() - time)) * (1000.0f / (float) read_os_freq());
+}
 
 static void update_window_notifications(void)
 {
@@ -1361,12 +1367,27 @@ static EVENT_HANDLER(MOUSE_MOVED)
 {
     if (g_window_manager.ffm_mode == FFM_DISABLED) goto out;
     if (mission_control_is_active())               goto out;
-    if (g_mouse_state.ffm_window_id)               goto out;
 
-    if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) goto out;
-    uint64_t last_gesture_time = __atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED);
-    float dt = ((float) read_os_timer() - last_gesture_time) * (1000.0f / (float)read_os_freq());
-    if (dt < 1250.0f) goto out;
+    //
+    // NOTE: Both of these pause focus follows mouse until something else clears them: a focus
+    // request until the window reports focus, a trackpad swipe until it reports its end. When
+    // that never arrives (the window moved to another space, the event tap missed the end of the
+    // swipe), give up on them rather than leave focus follows mouse dead until the next click.
+    //
+
+    if (g_mouse_state.ffm_window_id) {
+        if (os_timer_elapsed_ms(g_mouse_state.ffm_time) < 1000.0f) goto out;
+        debug("%s: focus request for %d never completed; dropping it\n", __FUNCTION__, g_mouse_state.ffm_window_id);
+        g_mouse_state.ffm_window_id = 0;
+    }
+
+    if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) {
+        if (os_timer_elapsed_ms(__atomic_load_n(&__pending_gesture_time, __ATOMIC_RELAXED)) < 3000.0f) goto out;
+        debug("%s: trackpad swipe never reported its end; dropping it\n", __FUNCTION__);
+        __atomic_store_n(&__pending_gesture, false, __ATOMIC_RELEASE);
+    }
+
+    if (os_timer_elapsed_ms(__atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED)) < 1250.0f) goto out;
 
     CGPoint point = CGEventGetLocation(context);
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
@@ -1410,6 +1431,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
 
             window_manager_focus_window_without_raise(&window->application->psn, window->id);
             g_mouse_state.ffm_window_id = window->id;
+            g_mouse_state.ffm_time = read_os_timer();
         } else if (g_window_manager.ffm_mode == FFM_AUTORAISE) {
 
             //
@@ -1446,6 +1468,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
             if (!occludes_window) {
                 window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
                 g_mouse_state.ffm_window_id = window->id;
+                g_mouse_state.ffm_time = read_os_timer();
             }
         }
     } else {
@@ -1458,6 +1481,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
         uint32_t wid = display_manager_focus_display_with_window_at_point(point);
         if (!wid) display_manager_set_active_display_id(cursor_did);
         g_mouse_state.ffm_window_id = wid;
+        g_mouse_state.ffm_time = read_os_timer();
     }
 
 out:
