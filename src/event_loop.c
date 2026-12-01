@@ -38,6 +38,73 @@ static const char *application_name_for_pid(pid_t pid)
 }
 
 //
+// NOTE: An application that never reports a menu closing leaves the count above zero, and with it
+// focus follows mouse off for good. Open menus are windows at the popup-menu level, so while the
+// count says a menu is open, look (at most twice a second, starting a second after the last one
+// opened) whether any such window is on screen, and forget the count when none is.
+//
+// The check only acts once it has seen a menu window at that level during this run: if a macOS
+// release moves menus to another level, the count stays trusted as before instead of focus
+// follows mouse switching focus under an open menu.
+//
+
+static bool __menu_window_seen;
+static uint64_t __last_menu_check_time;
+
+static bool menu_window_is_on_screen(void)
+{
+    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
+    if (!window_list) return true;
+
+    int menu_layer = CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey);
+    bool found = false;
+    int window_count = CFArrayGetCount(window_list);
+
+    for (int i = 0; i < window_count; ++i) {
+        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+
+        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
+        if (!layer_ref) continue;
+
+        int layer = 0;
+        CFNumberGetValue(layer_ref, kCFNumberIntType, &layer);
+
+        if (layer == menu_layer) {
+            found = true;
+            break;
+        }
+    }
+
+    CFRelease(window_list);
+    return found;
+}
+
+static void menu_count_check(void)
+{
+    if (is_menu_open <= 0) return;
+    if (os_timer_elapsed_ms(__last_menu_time) < 1000.0f) return;
+    if (os_timer_elapsed_ms(__last_menu_check_time) < 500.0f) return;
+
+    __last_menu_check_time = read_os_timer();
+
+    if (menu_window_is_on_screen()) {
+        if (!__menu_window_seen) {
+            __menu_window_seen = true;
+            debug("%s: open menus show up at window level %d; stale menu counts will be dropped\n", __FUNCTION__, CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey));
+        }
+        return;
+    }
+
+    if (!__menu_window_seen) return;
+
+    debug("%s: %d menu(s) counted open, but no menu is on screen; last opened by %s (%d) %.1fs ago. Dropping the count\n",
+          __FUNCTION__, is_menu_open, application_name_for_pid(__last_menu_pid), __last_menu_pid, os_timer_elapsed_ms(__last_menu_time) / 1000.0f);
+
+    is_menu_open = 0;
+    if (g_window_manager.ffm_mode == FFM_DISABLED) g_window_manager.ffm_mode = ffm_value;
+}
+
+//
 // NOTE: Focus follows mouse can be paused for several reasons, most of which normally last well
 // under a second. Log when one has lasted two seconds, with what kept it paused, and when it
 // resumes, so a focus follows mouse that "just stopped" can be traced with debug_output on.
@@ -1446,6 +1513,8 @@ out:
 static EVENT_HANDLER(MOUSE_MOVED)
 {
     enum ffm_pause pause = FFM_PAUSE_NONE;
+
+    menu_count_check();
 
     if (g_window_manager.ffm_mode == FFM_DISABLED) {
         pause = is_menu_open > 0 ? FFM_PAUSE_MENU : FFM_PAUSE_OFF;

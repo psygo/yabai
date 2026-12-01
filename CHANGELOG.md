@@ -6,6 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 ### Changed
+- Focus follows mouse no longer stays off for good when an application reports a menu opening but never its close; the menu count is dropped once no menu is on screen
 - `debug_output` lines are timestamped and written out immediately; they now also name the application behind menu open/close events and report when focus follows mouse has been paused for over two seconds, and by what
 - macOS 27 Golden Gate: yabai no longer gets stuck believing Mission Control is open (refusing `space --focus` with "mission-control is active" and pausing focus follows mouse); Mission Control is now detected from the window WindowManager.app shows, after a trackpad swipe or space hint
 - Focus follows mouse no longer stays paused after a trackpad swipe whose end goes unseen, or after a focus request that never completes (e.g. the window moved to another space)

@@ -69,7 +69,9 @@ Things that have bitten before:
   for any space id that does not exist, so a type 3 space proves nothing.
 - `yabai -m config focus_follows_mouse` printing `disabled` when yabairc sets it means the menu
   count is stuck: an app reported a menu opening (MENU_OPENED turns focus follows mouse off) and
-  never its close. Seen on 2026-12-01, cause not yet confirmed.
+  never its close. Seen on 2026-12-01, cause not yet confirmed. `menu_count_check` in
+  `event_loop.c` now drops the count when no window at the popup-menu level (101) is on screen,
+  but only after it has seen one there during the run; its log lines say which app and when.
 - On 27.2 nothing announces Mission Control: no AX Exposé notifications (Dock or WindowManager.app)
   and no space events. yabai treats space and swipe events as hints and polls for WindowManager's
   `ExposeShieldWindow` (owner WindowManager, layer 19). `open -a "Mission Control"` toggles it for
