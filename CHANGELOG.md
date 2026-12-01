@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 ### Changed
+- Scripting-addition support for macOS 27 Golden Gate (Apple Silicon): `space --focus`, `--create`, `--destroy` and `--move` work again; signatures resolve on both `arm64e` and `arm64e.x1` Dock slices for 27.0.1 and 27.2 [#2842](https://github.com/asmvik/yabai/issues/2842) [#2802](https://github.com/asmvik/yabai/issues/2802) [#2844](https://github.com/asmvik/yabai/issues/2844)
+- Scripting-addition no longer crashes Dock.app when a space has no managed display or Dock lookups return nil
 - With SIP enabled, triggering `space --focus` in quick succession could result in black desktop for several seconds [#2823](https://github.com/asmvik/yabai/issues/2823)
 - Fixed minor leak when using scratchpad assignment through window rules.
 - Fixed some missing calls to CFRelease causing minor leaks under specific conditions.
