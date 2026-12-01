@@ -109,3 +109,47 @@ static inline bool mission_control_is_active(void)
 {
     return g_mission_control_mode != MISSION_CONTROL_MODE_INACTIVE;
 }
+
+//
+// NOTE: Whether Mission Control (or App Exposé) is on screen right now, judged by the window it
+// shows. Up to macOS 26 that is an unnamed Dock window at layer 18. Since macOS 27, Mission Control
+// is drawn by WindowManager.app, which shows its "ExposeShieldWindow" at layer 19; window names
+// need Screen Recording access, so match on owner and layer only.
+//
+
+static bool mission_control_window_is_on_screen(void)
+{
+    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
+    if (!window_list) return false;
+
+    bool goldengate = workspace_is_macos_goldengate();
+    CFStringRef expected_owner = goldengate ? CFSTR("WindowManager") : CFSTR("Dock");
+    uint64_t expected_layer = goldengate ? 19 : 18;
+
+    bool found = false;
+    int window_count = CFArrayGetCount(window_list);
+
+    for (int i = 0; i < window_count; ++i) {
+        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+
+        if (!goldengate && CFDictionaryGetValue(dictionary, kCGWindowName)) continue;
+
+        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
+        if (!owner) continue;
+
+        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
+        if (!layer_ref) continue;
+
+        uint64_t layer = 0;
+        CFNumberGetValue(layer_ref, CFNumberGetType(layer_ref), &layer);
+        if (layer != expected_layer) continue;
+
+        if (CFEqual(expected_owner, owner)) {
+            found = true;
+            break;
+        }
+    }
+
+    CFRelease(window_list);
+    return found;
+}

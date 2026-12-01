@@ -27,6 +27,8 @@ Apple Silicon, SIP disabled), plus small features.
   - the Dock payload: `/usr/bin/log show --last 5m --style compact --predicate 'process == "Dock" AND eventMessage CONTAINS "[yabai-sa]"'`
     (use `/usr/bin/log`: in zsh, `log` is a builtin)
   - space switching: `yabai -m space --focus next`
+  - event tracing: `yabai -m config debug_output on` logs events to `/tmp/yabai_$USER.out.log`
+    (until the next restart)
 
 ## Code map
 
@@ -51,6 +53,7 @@ Apple Silicon, SIP disabled), plus small features.
 4. Rebuild, have Philippe run `make install-local`, confirm in the Dock log that every target is found.
 
 Things that have bitten before:
+
 - Since 27.0.1 the Dock is a fat binary with two arm64e slices. `arm64e.x1` (CPUs with
   FEAT_PAuth_LR) opens functions with `pacibsppc` instead of `pacibsp`, so function patterns
   wildcard their first instruction.
@@ -60,12 +63,19 @@ Things that have bitten before:
   (Swift calling convention, `self` in x20), not the Tahoe function.
 - Any NULL `CFRelease` or nil Dock object handed to a Dock function crashes Dock.app. Guard both.
 - `make` only rebuilds the payload when its sources change; `install-local` runs `make clean` anyway.
+- "cannot focus space because mission-control is active" with Mission Control closed means yabai's
+  Mission Control state is stuck; it also pauses focus follows mouse. `SLSSpaceGetType` returns 3
+  for any space id that does not exist, so a type 3 space proves nothing.
+- On 27.2 nothing announces Mission Control: no AX Exposé notifications (Dock or WindowManager.app)
+  and no space events. yabai treats space and swipe events as hints and polls for WindowManager's
+  `ExposeShieldWindow` (owner WindowManager, layer 19). `open -a "Mission Control"` toggles it for
+  testing, with a delay.
 
 Research for 27 lives in upstream issues #2802 (AhsanFazal, LCS-Dev-Ergos), #2832 and #2844.
 
 ## Philippe's machine
 
-- M2 Max (loads the plain `arm64e` Dock slice), macOS 27.0.1, SIP disabled, boot-arg
+- M2 Max (loads the plain `arm64e` Dock slice), macOS 27.2.1 (26B131), SIP disabled, boot-arg
   `-arm64e_preview_abi`. Was on Homebrew yabai 7.1.25 before this fork.
 - yabai reads `~/.config/yabai/yabairc` (it takes precedence over `~/.yabairc`); skhd (Homebrew)
   reads `~/.config/skhd/skhdrc`, where the Ctrl+arrow space bindings live.

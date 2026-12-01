@@ -89,6 +89,15 @@ static MOUSE_HANDLER(mouse_handler)
                     __atomic_store_n(&__last_gesture_time, read_os_timer(), __ATOMIC_RELEASE);
                 }
             }
+
+            //
+            // NOTE: On macOS 27 a vertical or pinch swipe is how Mission Control and App Exposé are
+            // usually opened, and nothing else reports it; have the event loop check the screen.
+            //
+
+            if ((began || ended) && motion != /* kCGGestureMotionHorizontal */ 1 && workspace_is_macos_goldengate()) {
+                event_loop_post(&g_event_loop, MISSION_CONTROL_MAYBE_ENTER, NULL, 0);
+            }
         }
     } break;
     }

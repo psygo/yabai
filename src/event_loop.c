@@ -5,7 +5,6 @@ extern struct space_manager g_space_manager;
 extern struct window_manager g_window_manager;
 extern struct mouse_state g_mouse_state;
 extern enum mission_control_mode g_mission_control_mode;
-extern uint64_t g_mission_control_sid;
 extern int g_connection;
 extern void *g_workspace_context;
 extern int g_layer_below_window_level;
@@ -982,32 +981,35 @@ static EVENT_HANDLER(SLS_SPACE_CREATED)
         debug("%s: %lld, %d\n", __FUNCTION__, sid, type);
         space_manager_find_view(&g_space_manager, sid);
         event_signal_push(SIGNAL_SPACE_CREATED, context);
-    } else if (type == 3) {
-        if (workspace_is_macos_goldengate()) {
-            debug("%s: MISSION_CONTROL_ENTER %lld\n", __FUNCTION__, sid);
-            g_mission_control_sid = sid;
-            event_loop_post(&g_event_loop, MISSION_CONTROL_SHOW_ALL_WINDOWS, NULL, 0);
-        }
+    } else if (type == 3 && workspace_is_macos_goldengate()) {
+
+        //
+        // NOTE: SLSSpaceGetType also returns 3 for a space that does not exist (yet, or any more),
+        // so a type 3 space is only a hint that Mission Control may be opening. Treating it as proof
+        // left yabai stuck in Mission Control mode whenever no matching destroy event followed,
+        // which blocked space --focus and focus follows mouse.
+        //
+
+        debug("%s: %lld, %d (mission control hint)\n", __FUNCTION__, sid, type);
+        event_loop_post(&g_event_loop, MISSION_CONTROL_MAYBE_ENTER, NULL, 0);
+    } else {
+        debug("%s: %lld, %d (ignored)\n", __FUNCTION__, sid, type);
     }
 }
 
 static EVENT_HANDLER(SLS_SPACE_DESTROYED)
 {
     uint64_t sid = (uint64_t)(intptr_t) context;
-    if (sid == g_mission_control_sid) {
-        debug("%s: MISSION_CONTROL_EXIT %lld\n", __FUNCTION__, sid);
-        g_mission_control_sid = 0;
-        event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
+    struct view *view = table_find(&g_space_manager.view, &sid);
+    if (view) {
+        debug("%s: %lld\n", __FUNCTION__, sid);
+        space_manager_remove_label_for_space(&g_space_manager, sid);
+        table_remove(&g_space_manager.view, &sid);
+        view_destroy(view);
+        free(view);
+        event_signal_push(SIGNAL_SPACE_DESTROYED, context);
     } else {
-        struct view *view = table_find(&g_space_manager.view, &sid);
-        if (view) {
-            debug("%s: %lld\n", __FUNCTION__, sid);
-            space_manager_remove_label_for_space(&g_space_manager, sid);
-            table_remove(&g_space_manager.view, &sid);
-            view_destroy(view);
-            free(view);
-            event_signal_push(SIGNAL_SPACE_DESTROYED, context);
-        }
+        debug("%s: %lld (no view)\n", __FUNCTION__, sid);
     }
 }
 
@@ -1488,6 +1490,28 @@ out:
     CFRelease(context);
 }
 
+//
+// NOTE: Mission Control state is only touched on the event loop thread, as is this poll. At most
+// one poll runs at a time; MISSION_CONTROL_CHECK re-arms itself every 100ms until it is done.
+//
+
+static bool __mission_control_polling;
+static uint64_t __mission_control_hint_time;
+
+static void mission_control_schedule_check(void)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK, NULL, 0);
+    });
+}
+
+static void mission_control_start_polling(void)
+{
+    if (__mission_control_polling) return;
+    __mission_control_polling = true;
+    mission_control_schedule_check();
+}
+
 static EVENT_HANDLER(MISSION_CONTROL_SHOW_ALL_WINDOWS)
 {
     debug("%s:\n", __FUNCTION__);
@@ -1513,59 +1537,63 @@ static EVENT_HANDLER(MISSION_CONTROL_ENTER)
 {
     debug("%s:\n", __FUNCTION__);
     g_mission_control_mode = MISSION_CONTROL_MODE_SHOW;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
-    });
-
+    mission_control_start_polling();
     event_signal_push(SIGNAL_MISSION_CONTROL_ENTER, (void*)(uintptr_t)g_mission_control_mode);
 }
 
-static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
+//
+// NOTE: macOS 27 has no reliable notification for Mission Control opening or closing. Hints (a type 3
+// space appearing, a vertical or pinch trackpad swipe) start a poll instead, and the window that
+// WindowManager.app shows decides: Mission Control counts as active exactly while that window is on
+// screen. A hint that is not followed by the window within a second is dropped.
+//
+
+static EVENT_HANDLER(MISSION_CONTROL_MAYBE_ENTER)
 {
-    if (!mission_control_is_active()) return;
+    debug("%s:\n", __FUNCTION__);
+    __mission_control_hint_time = read_os_timer();
+    mission_control_start_polling();
+}
 
-    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
-    int window_count = CFArrayGetCount(window_list);
-    bool found = false;
+static EVENT_HANDLER(MISSION_CONTROL_CHECK)
+{
+    bool is_on_screen = mission_control_window_is_on_screen();
 
-    for (int i = 0; i < window_count; ++i) {
-        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+    if (workspace_is_macos_goldengate()) {
+        if (is_on_screen) {
+            if (!mission_control_is_active()) {
+                debug("%s: mission control is on screen\n", __FUNCTION__);
+                g_mission_control_mode = MISSION_CONTROL_MODE_SHOW_ALL_WINDOWS;
+                event_signal_push(SIGNAL_MISSION_CONTROL_ENTER, (void*)(uintptr_t)g_mission_control_mode);
+            }
+        } else if (mission_control_is_active()) {
+            __mission_control_polling = false;
+            event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
+            return;
+        } else if (os_timer_elapsed_ms(__mission_control_hint_time) >= 1000.0f) {
+            debug("%s: mission control did not appear\n", __FUNCTION__);
+            __mission_control_polling = false;
+            return;
+        }
+    } else {
+        if (!mission_control_is_active()) {
+            __mission_control_polling = false;
+            return;
+        }
 
-        CFStringRef name = CFDictionaryGetValue(dictionary, kCGWindowName);
-        if (name) continue;
-
-        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
-        if (!owner) continue;
-
-        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
-        if (!layer_ref) continue;
-
-        uint64_t layer = 0;
-        CFNumberGetValue(layer_ref, CFNumberGetType(layer_ref), &layer);
-        if (layer != 18) continue;
-
-        if (CFEqual(CFSTR("Dock"), owner)) {
-            found = true;
-            break;
+        if (!is_on_screen) {
+            __mission_control_polling = false;
+            event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
+            return;
         }
     }
 
-    if (found) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
-        });
-    } else {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.0f), dispatch_get_main_queue(), ^{
-            event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
-        });
-    }
-
-    CFRelease(window_list);
+    mission_control_schedule_check();
 }
 
 static EVENT_HANDLER(MISSION_CONTROL_EXIT)
 {
+    if (!mission_control_is_active()) return;
     debug("%s:\n", __FUNCTION__);
 
     if (g_window_manager.menubar_opacity != 1.0f) {

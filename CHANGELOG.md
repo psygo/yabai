@@ -6,6 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 ### Changed
+- macOS 27 Golden Gate: yabai no longer gets stuck believing Mission Control is open (refusing `space --focus` with "mission-control is active" and pausing focus follows mouse); Mission Control is now detected from the window WindowManager.app shows, after a trackpad swipe or space hint
 - Focus follows mouse no longer stays paused after a trackpad swipe whose end goes unseen, or after a focus request that never completes (e.g. the window moved to another space)
 - Scripting-addition support for macOS 27 Golden Gate (Apple Silicon): `space --focus`, `--create`, `--destroy` and `--move` work again; signatures resolve on both `arm64e` and `arm64e.x1` Dock slices for 27.0.1 and 27.2 [#2842](https://github.com/asmvik/yabai/issues/2842) [#2802](https://github.com/asmvik/yabai/issues/2802) [#2844](https://github.com/asmvik/yabai/issues/2844)
 - Scripting-addition no longer crashes Dock.app when a space has no managed display or Dock lookups return nil
